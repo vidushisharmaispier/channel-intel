@@ -23,9 +23,19 @@ Database reads only happen on the server (`lib/queries.ts`). The secret key neve
 
 `npm run dev` copies the Supabase URL and key from the scraper's `..\.env` into `.env.local`, so you don't have to enter them again.
 
-## Password
-- **On your PC with `npm run dev`:** no password is needed.
-- **Anywhere else:** add `DASHBOARD_PASSWORD=your-password` to `dashboard/.env.local`. The browser then asks for it, and any username works. In production (`npm run build`, then `npm start`) the dashboard refuses to open without a password.
+## Access
+- **No password by default:** anyone with the link can open the dashboard. Your Supabase key stays on the server, so visitors can only view data, never change it. Search engines are told not to list the site.
+- **Optional lock:** add `DASHBOARD_PASSWORD` (in Vercel: Settings > Environment Variables, then Redeploy). The browser then asks for that password; any username works.
+
+## Deploy on Vercel
+Vercel never receives `.env.local` (it is kept out of GitHub on purpose), so add these in **Vercel > your project > Settings > Environment Variables**, for Production, Preview and Development:
+
+| Name | Value |
+|---|---|
+| `SUPABASE_URL` | `https://fwbiatkgwmqrwqvrvexw.supabase.co` |
+| `SUPABASE_SECRET_KEY` | your Supabase secret key (`sb_secret_...`) |
+
+Then **Deployments > the latest one > ... > Redeploy**. Settings only apply to new deployments.
 
 ## Charts (one time)
 Run `../sql/003_dashboard_charts.sql` in the Supabase SQL Editor. It adds 3 read-only functions that feed the overview charts:

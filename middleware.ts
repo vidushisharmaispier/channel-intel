@@ -1,37 +1,36 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 /**
- * Simple password gate (HTTP Basic auth, any username).
- * - DASHBOARD_PASSWORD set: the browser asks for it once.
- * - Not set: open on your own PC (npm run dev), blocked in production.
- * Supabase login replaces this when the dashboard becomes the SaaS.
+ * Open by default: anyone with the link can view the dashboard.
+ * Optional lock: set DASHBOARD_PASSWORD (Vercel > Settings > Environment Variables)
+ * and the browser asks for that password (any username).
+ * Every response also tells search engines not to index the site.
  */
 export function middleware(request: NextRequest) {
   const password = process.env.DASHBOARD_PASSWORD;
-  if (!password) {
-    if (process.env.NODE_ENV === "production") {
-      return new NextResponse(
-        "The dashboard is locked: add DASHBOARD_PASSWORD=your-password to dashboard/.env.local, then restart it.",
-        { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } },
-      );
+
+  if (password) {
+    const header = request.headers.get("authorization") ?? "";
+    let ok = false;
+    if (header.startsWith("Basic ")) {
+      try {
+        const decoded = Buffer.from(header.slice(6), "base64").toString("utf8");
+        ok = decoded.slice(decoded.indexOf(":") + 1) === password;
+      } catch {
+        ok = false;
+      }
     }
-    return NextResponse.next();
+    if (!ok) {
+      return new NextResponse("Password required.", {
+        status: 401,
+        headers: { "WWW-Authenticate": 'Basic realm="Channel Intel", charset="UTF-8"', "X-Robots-Tag": "noindex, nofollow" },
+      });
+    }
   }
 
-  const header = request.headers.get("authorization") ?? "";
-  if (header.startsWith("Basic ")) {
-    try {
-      const decoded = Buffer.from(header.slice(6), "base64").toString("utf8");
-      const given = decoded.slice(decoded.indexOf(":") + 1);
-      if (given === password) return NextResponse.next();
-    } catch {
-      // fall through to 401
-    }
-  }
-  return new NextResponse("Password required.", {
-    status: 401,
-    headers: { "WWW-Authenticate": 'Basic realm="Channel Intel", charset="UTF-8"' },
-  });
+  const response = NextResponse.next();
+  response.headers.set("X-Robots-Tag", "noindex, nofollow");
+  return response;
 }
 
 export const config = {

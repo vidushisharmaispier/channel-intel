@@ -9,6 +9,7 @@ import { Nav } from "@/components/nav";
 export const metadata: Metadata = {
   title: { default: "Channel Intel", template: "%s – Channel Intel" },
   description: "Telegram channel details collected from public t.me pages",
+  robots: { index: false, follow: false },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

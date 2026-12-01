@@ -18,7 +18,7 @@ export function db(): SupabaseClient {
   const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) {
     throw new ConfigError(
-      "SUPABASE_URL and SUPABASE_SECRET_KEY are not set. Run the scraper's setup first, then restart the dashboard (npm run dev copies them from ../.env).",
+      "SUPABASE_URL and SUPABASE_SECRET_KEY are not set. On Vercel: add them in Project Settings > Environment Variables, then redeploy. On your own computer: put them in .env.local (or run the scraper's setup) and restart.",
     );
   }
   client = createClient(url, key, {
