@@ -8,6 +8,9 @@ const initial: LoginState = { error: null };
 export function LoginForm({ next }: { next: string }) {
   const [state, action, pending] = useActionState(login, initial);
   const [show, setShow] = useState(false);
+  // Each failed try returns a new state object; typing hides that try's error.
+  const [dismissed, setDismissed] = useState<LoginState | null>(null);
+  const error = dismissed === state ? null : state.error;
 
   return (
     <form action={action} className="mt-7 space-y-4">
@@ -21,13 +24,19 @@ export function LoginForm({ next }: { next: string }) {
             id="password"
             name="password"
             type={show ? "text" : "password"}
-            autoComplete="current-password"
+            // Ask browsers and password managers not to fill this in, so
+            // logging out really locks the dashboard on a shared computer.
+            autoComplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore
             autoFocus
             required
-            aria-invalid={state.error ? true : undefined}
-            aria-describedby={state.error ? "login-error" : undefined}
+            onChange={() => setDismissed(state)}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "login-error" : undefined}
             className={`w-full rounded-xl border bg-surface px-3.5 py-2.5 pr-16 text-[15px] text-ink outline-none transition-colors placeholder:text-muted focus:border-signal focus:ring-4 focus:ring-signal/15 ${
-              state.error ? "border-bad" : "border-line"
+              error ? "border-bad" : "border-line"
             }`}
           />
           <button
@@ -39,13 +48,13 @@ export function LoginForm({ next }: { next: string }) {
             {show ? "Hide" : "Show"}
           </button>
         </div>
-        {state.error && (
+        {error && (
           <p id="login-error" role="alert" className="mt-2 flex items-start gap-1.5 text-[13px] text-bad">
             <svg aria-hidden viewBox="0 0 20 20" className="mt-[2px] h-4 w-4 flex-none" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
               <circle cx="10" cy="10" r="7.5" />
               <path d="M10 6v4.5M10 13.5v.01" />
             </svg>
-            {state.error}
+            {error}
           </p>
         )}
       </div>
