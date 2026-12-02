@@ -269,3 +269,11 @@ html.dark .channel-hero { background: var(--hero-dark); }
 html.dark .loader-bubble,
 html.dark .loader-tail { background: #1d2846; border-color: #2a3763; }
 html.dark .loader-dot { background: linear-gradient(135deg, #5b9dff, #a78bfa); box-shadow: 0 0 10px rgba(139, 92, 246, 0.6); }
+
+/* Login screen: same night gradient as the sidebar, with the overview glow */
+.login-screen {
+  background:
+    radial-gradient(700px 380px at 85% 0%, rgba(34, 211, 238, 0.22), transparent 60%),
+    radial-gradient(640px 380px at 5% 100%, rgba(168, 85, 247, 0.35), transparent 60%),
+    linear-gradient(160deg, #1c1550 0%, #141b46 50%, #0b1531 100%);
+}

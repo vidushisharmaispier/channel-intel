@@ -25,7 +25,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-screen md:flex">
         <Suspense fallback={<div className="sidebar md:h-screen md:w-64" />}>
-          <Nav />
+          <Nav canLogOut={Boolean(process.env.DASHBOARD_PASSWORD)} />
         </Suspense>
         <main className="min-w-0 flex-1 px-5 py-6 md:px-10 md:py-9">{children}</main>
       </body>

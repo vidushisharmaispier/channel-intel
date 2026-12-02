@@ -24,8 +24,9 @@ Database reads only happen on the server (`lib/queries.ts`). The secret key neve
 `npm run dev` copies the Supabase URL and key from the scraper's `..\.env` into `.env.local`, so you don't have to enter them again.
 
 ## Access
-- **No password by default:** anyone with the link can open the dashboard. Your Supabase key stays on the server, so visitors can only view data, never change it. Search engines are told not to list the site.
-- **Optional lock:** add `DASHBOARD_PASSWORD` (in Vercel: Settings > Environment Variables, then Redeploy). The browser then asks for that password; any username works.
+- **Login page:** set `DASHBOARD_PASSWORD` (in Vercel: Settings > Environment Variables, then Redeploy). Visitors then see a login page and type that password. A login lasts 30 days on that browser; **Log out** is at the bottom of the sidebar. Changing the password logs everyone out.
+- **No password set:** anyone with the link can open the dashboard.
+- Either way, your Supabase key stays on the server, and search engines are told not to list the site.
 
 ## Deploy on Vercel
 Vercel never receives `.env.local` (it is kept out of GitHub on purpose), so add these in **Vercel > your project > Settings > Environment Variables**, for Production, Preview and Development:
@@ -34,6 +35,7 @@ Vercel never receives `.env.local` (it is kept out of GitHub on purpose), so add
 |---|---|
 | `SUPABASE_URL` | `https://fwbiatkgwmqrwqvrvexw.supabase.co` |
 | `SUPABASE_SECRET_KEY` | your Supabase secret key (`sb_secret_...`) |
+| `DASHBOARD_PASSWORD` | the password for the login page (leave out to keep the site open) |
 
 Then **Deployments > the latest one > ... > Redeploy**. Settings only apply to new deployments.
 
@@ -55,4 +57,4 @@ For faster sorting on large tables, run `../sql/002_dashboard_indexes.sql` in th
 | `components/` | Table, post bubble, media-mix bar, filters, pager |
 | `lib/queries.ts` | All database queries, in one place for the SaaS work later |
 | `lib/supabase.ts` | Server-only Supabase client |
-| `middleware.ts` | Password gate; Supabase login will replace it for the SaaS |
+| `middleware.ts`, `app/login/`, `lib/auth.ts` | Login page and the guard that sends visitors to it; Supabase accounts can replace it for the SaaS |

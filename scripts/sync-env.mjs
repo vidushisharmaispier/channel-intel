@@ -1,6 +1,7 @@
 // Copies the Supabase settings from the scraper's ../.env into .env.local,
 // so the dashboard uses the same key without you pasting it again.
-// Keeps anything else already in .env.local (e.g. DASHBOARD_PASSWORD).
+// Only the two Supabase lines are replaced; every other line in .env.local
+// (e.g. DASHBOARD_PASSWORD) is kept exactly as you wrote it, quotes included.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,8 +39,17 @@ if (!wanted.SUPABASE_URL || !wanted.SUPABASE_SECRET_KEY) {
   process.exit(0);
 }
 
-const current = existsSync(localEnv) ? parse(readFileSync(localEnv, "utf8")) : {};
-const merged = { ...current, ...wanted };
-const body = Object.entries(merged).map(([k, v]) => `${k}=${v ?? ""}`).join("\n") + "\n";
-writeFileSync(localEnv, body, "utf8");
+const lines = existsSync(localEnv) ? readFileSync(localEnv, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/) : [];
+const done = new Set();
+const out = lines.map((line) => {
+  const key = line.trim().split("=")[0].trim();
+  if (key in wanted && line.includes("=") && !line.trim().startsWith("#")) {
+    done.add(key);
+    return `${key}=${wanted[key]}`;
+  }
+  return line;
+});
+while (out.length && out[out.length - 1].trim() === "") out.pop();
+for (const [k, v] of Object.entries(wanted)) if (!done.has(k)) out.push(`${k}=${v}`);
+writeFileSync(localEnv, out.join("\n") + "\n", "utf8");
 console.log(`[env] Supabase settings copied from ../.env (key starts with ${wanted.SUPABASE_SECRET_KEY.slice(0, 10)})`);

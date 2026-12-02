@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ThemeToggle } from "./theme-toggle";
+import { logout } from "@/app/login/actions";
 
 const VIEWS = [
   { label: "All channels", query: "" },
@@ -26,12 +27,15 @@ const ICONS = {
   posts: "M4 4h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H9l-4 3v-3H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z",
 };
 
-export function Nav() {
+export function Nav({ canLogOut = false }: { canLogOut?: boolean }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const current = new URLSearchParams(params.toString());
   current.delete("page");
   const currentQuery = current.toString();
+
+  // The login page has its own full-screen layout.
+  if (pathname === "/login") return null;
 
   const item = (href: string, label: string, icon: keyof typeof ICONS, active: boolean) => (
     <Link
@@ -76,9 +80,24 @@ export function Nav() {
 
       {item("/posts", "Posts", "posts", pathname.startsWith("/posts"))}
 
-      <div className="ml-auto md:mt-auto md:ml-0 md:space-y-4">
+      <div className="ml-auto flex gap-1 md:mt-auto md:ml-0 md:flex-col md:gap-2">
         <ThemeToggle />
-        <p className="hidden px-2 text-[12px] leading-relaxed text-white/40 md:block">
+        {canLogOut && (
+          <form action={logout}>
+            <button
+              type="submit"
+              title="Log out"
+              className="relative flex w-full flex-none items-center gap-2.5 rounded-lg px-3 py-2 text-[14px] text-white/70 hover:bg-white/8 hover:text-white"
+            >
+              <svg aria-hidden viewBox="0 0 20 20" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8 3.5H5a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 5 16.5h3M12.5 13.5 16 10l-3.5-3.5M16 10H8" />
+              </svg>
+              <span className="hidden md:inline">Log out</span>
+              <span className="sr-only md:hidden">Log out</span>
+            </button>
+          </form>
+        )}
+        <p className="hidden px-2 pt-2 text-[12px] leading-relaxed text-white/40 md:block">
           Public data from t.me pages, collected by your scraper.
         </p>
       </div>
