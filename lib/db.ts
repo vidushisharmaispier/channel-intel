@@ -1,6 +1,8 @@
 import "server-only";
 
+import fs from "node:fs";
 import https from "node:https";
+import path from "node:path";
 import pg from "pg";
 
 /**
@@ -20,8 +22,33 @@ export class ConfigError extends Error {}
 
 const clean = (v: string | undefined) => String(v ?? "").trim().replace(/^["']|["']$/g, "");
 
+// On your computer, the project's own .env.local / .env must win: Next.js normally lets a variable that is already
+// set in Windows (e.g. a DATABASE_URL left from another project) override them. Vercel has no such files.
+const DB_KEYS = ["DATABASE_URL", "DB_SCHEMA", "DB_PROXY_URL", "CI_QUERY_KEY", "DB_PROXY_CERT"] as const;
+let fileValues: Record<string, string> | null = null;
+function fromFiles(): Record<string, string> {
+  if (fileValues) return fileValues;
+  fileValues = {};
+  if (process.env.VERCEL) return fileValues;
+  for (const name of [".env", ".env.local"]) {
+    let text = "";
+    try { text = fs.readFileSync(path.join(process.cwd(), name), "utf8"); } catch { continue; }
+    for (const line of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+      if (!m || !(DB_KEYS as readonly string[]).includes(m[1])) continue;
+      const v = m[2].trim();
+      fileValues[m[1]] = /^(["']).*\1$/.test(v) ? v.slice(1, -1) : v.replace(/\s+#.*$/, "");
+    }
+  }
+  return fileValues;
+}
+function env(key: (typeof DB_KEYS)[number]): string {
+  const f = fromFiles();
+  return clean(key in f ? f[key] : process.env[key]);
+}
+
 export function schema(): string {
-  const s = clean(process.env.DB_SCHEMA) || "telegram";
+  const s = env("DB_SCHEMA") || "telegram";
   if (!/^[a-z_][a-z0-9_]*$/i.test(s)) throw new ConfigError(`DB_SCHEMA "${s}" isn't a valid schema name`);
   return s;
 }
@@ -54,7 +81,14 @@ declare global {
 
 function directPool(url: string): pg.Pool {
   if (globalThis.__ciPool) return globalThis.__ciPool;
-  const u = new URL(url);
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new ConfigError(
+      "DATABASE_URL isn't a valid address. It must look like postgresql://doadmin:PASSWORD@HOST:25060/telegram-channel-db?sslmode=require (write # as %23 and @ as %40 in the password).",
+    );
+  }
   const mode = (u.searchParams.get("sslmode") || "require").toLowerCase();
   ["sslmode", "sslrootcert", "sslcert", "sslkey", "uselibpqcompat"].forEach((k) => u.searchParams.delete(k));
   globalThis.__ciPool = new pg.Pool({
@@ -78,9 +112,9 @@ function normalizePem(value: string): string {
 }
 
 function viaDroplet<T>(sql: string, params: unknown[]): Promise<T[]> {
-  const url = new URL(clean(process.env.DB_PROXY_URL).replace(/\/+$/, "") + "/ci/query");
-  const key = clean(process.env.CI_QUERY_KEY);
-  const ca = normalizePem(process.env.DB_PROXY_CERT ?? "");
+  const url = new URL(env("DB_PROXY_URL").replace(/\/+$/, "") + "/ci/query");
+  const key = env("CI_QUERY_KEY");
+  const ca = normalizePem(env("DB_PROXY_CERT"));
   if (!key || !ca) {
     return Promise.reject(new ConfigError("CI_QUERY_KEY and DB_PROXY_CERT must be set together with DB_PROXY_URL (Vercel > Project Settings > Environment Variables), then redeploy."));
   }
@@ -120,8 +154,8 @@ function viaDroplet<T>(sql: string, params: unknown[]): Promise<T[]> {
 
 /** Run one SELECT and return its rows. */
 export async function sql<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> {
-  const direct = clean(process.env.DATABASE_URL);
-  if (clean(process.env.DB_PROXY_URL)) return viaDroplet<T>(text, params);
+  const direct = env("DATABASE_URL");
+  if (env("DB_PROXY_URL")) return viaDroplet<T>(text, params);
   if (!direct) {
     throw new ConfigError(
       "The database isn't configured. On your computer: put DATABASE_URL in .env.local and restart. On Vercel: add DB_PROXY_URL, CI_QUERY_KEY and DB_PROXY_CERT in Project Settings > Environment Variables, then redeploy.",
