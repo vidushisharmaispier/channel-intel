@@ -1,6 +1,6 @@
 # Channel Intel dashboard
 
-This Next.js app shows the data the scraper saves to Supabase. It has four parts:
+This Next.js app shows the scraper's data from DigitalOcean Postgres (database `telegram-channel-db`, schema `telegram`). It has four parts:
 
 | Page | What it shows |
 |---|---|
@@ -9,7 +9,7 @@ This Next.js app shows the data the scraper saves to Supabase. It has four parts
 | **Channel page** | Description, subscriber and media counts, and the latest posts shown as Telegram-style messages |
 | **Posts** | Every saved post; search the text, filter by media type, minimum views, or posts with links; sort by newest or most views |
 
-Database reads only happen on the server (`lib/queries.ts`). The secret key never reaches the browser, because the build fails if it's ever imported into browser code.
+Database reads only happen on the server (`lib/queries.ts`, plain SQL through `lib/db.ts`). The database settings never reach the browser, because the build fails if `lib/db.ts` is ever imported into browser code.
 
 ## Run on your PC
 1. Install **Node.js LTS** from https://nodejs.org. Use the default options.
@@ -21,34 +21,38 @@ Database reads only happen on the server (`lib/queries.ts`). The secret key neve
    ```
 3. Open http://localhost:3001
 
-`npm run dev` copies the Supabase URL and key from the scraper's `..\.env` into `.env.local`, so you don't have to enter them again.
+Put the database connection in `.env.local` (see `.env.example`):
+```
+DATABASE_URL=postgresql://doadmin:PASSWORD@db-pgsql-blr1-21837-do-user-13768985-0.i.db.ondigitalocean.com:25060/telegram-channel-db?sslmode=require
+DB_SCHEMA=telegram
+```
+Your computer's address must be allowed under the database's **Network Access** in DigitalOcean. If the scraper's `..\.env` has `DATABASE_URL`, `npm run dev` copies it into `.env.local` for you.
 
 ## Access
 - **Login page:** set `DASHBOARD_PASSWORD` (in Vercel: Settings > Environment Variables, then Redeploy). Visitors then see a login page and type that password. A login lasts 30 days on that browser; **Log out** is at the bottom of the sidebar. Changing the password logs everyone out.
 - **No password set:** anyone with the link can open the dashboard.
-- Either way, your Supabase key stays on the server, and search engines are told not to list the site.
+- Either way, the database settings stay on the server, and search engines are told not to list the site.
 
 ## Deploy on Vercel
-Vercel never receives `.env.local` (it is kept out of GitHub on purpose), so add these in **Vercel > your project > Settings > Environment Variables**, for Production, Preview and Development:
+Vercel's addresses change all the time, so they can't be added to the database's Network Access list. On Vercel the
+dashboard therefore sends its queries to the database service on the **telegram-channel-db** droplet (set up with
+`setup-droplet.sh` from the bhw-thread project), which runs them **read-only** and answers over HTTPS.
+
+Add these in **Vercel > your project > Settings > Environment Variables** (the values are printed by `setup-droplet.sh`):
 
 | Name | Value |
 |---|---|
-| `SUPABASE_URL` | `https://fwbiatkgwmqrwqvrvexw.supabase.co` |
-| `SUPABASE_SECRET_KEY` | your Supabase secret key (`sb_secret_...`) |
+| `DB_PROXY_URL` | `https://168.144.217.180:8787` |
+| `CI_QUERY_KEY` | the Channel Intel key from the droplet |
+| `DB_PROXY_CERT` | the droplet certificate (all lines, BEGIN to END) |
+| `DB_SCHEMA` | `telegram` (optional) |
 | `DASHBOARD_PASSWORD` | the password for the login page (leave out to keep the site open) |
 
-Then **Deployments > the latest one > ... > Redeploy**. Settings only apply to new deployments.
+Delete the old `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. Then **Deployments > the latest one > ... > Redeploy**.
 
-## Charts (one time)
-Run `../sql/003_dashboard_charts.sql` in the Supabase SQL Editor. It adds 3 read-only functions that feed the overview charts:
-- channels checked per day
-- channel sizes
-- what channels post
-
-Until you run it, those charts show a note telling you to run it.
-
-## Faster sorting (optional)
-For faster sorting on large tables, run `../sql/002_dashboard_indexes.sql` in the Supabase SQL Editor. It only adds indexes to the scraper's own tables.
+## Charts
+The overview charts use the `tcd_*` functions in the `telegram` schema. `setup-droplet.sh` copies them there from the
+Supabase versions that came over with the data. Until they exist, those charts show a note.
 
 ## Project layout
 | Path | What it holds |
@@ -56,5 +60,5 @@ For faster sorting on large tables, run `../sql/002_dashboard_indexes.sql` in th
 | `app/` | Pages: `/`, `/channels`, `/channels/[id]`, `/posts`, and `/api/export/channels` (the CSV export) |
 | `components/` | Table, post bubble, media-mix bar, filters, pager |
 | `lib/queries.ts` | All database queries, in one place for the SaaS work later |
-| `lib/supabase.ts` | Server-only Supabase client |
-| `middleware.ts`, `app/login/`, `lib/auth.ts` | Login page and the guard that sends visitors to it; Supabase accounts can replace it for the SaaS |
+| `lib/db.ts` | Server-only database access: direct (`DATABASE_URL`) or through the droplet (`DB_PROXY_URL`) |
+| `middleware.ts`, `app/login/`, `lib/auth.ts` | Login page and the guard that sends visitors to it; user accounts can replace it for the SaaS |

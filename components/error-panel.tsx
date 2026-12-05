@@ -1,27 +1,27 @@
-import { ConfigError } from "@/lib/supabase";
+import { ConfigError } from "@/lib/db";
 
 /** Turns database errors into a message that says what to do. */
 export function explainError(error: unknown): { title: string; detail: string } {
-  if (error instanceof ConfigError) return { title: "Supabase isn't connected", detail: error.message };
+  if (error instanceof ConfigError) return { title: "The database isn't connected", detail: error.message };
   const e = error as { message?: string; code?: string; hint?: string };
   const message = e?.message ?? String(error);
   if (e?.code === "42501" || /permission denied/i.test(message)) {
-    return {
-      title: "The secret key can't read these tables",
-      detail: `${message}. Run sql/001_telegram_channel_details.sql again in the Supabase SQL Editor; it grants the needed read access.`,
-    };
+    return { title: "The database user can't read these tables", detail: `${message}. Check the user in DATABASE_URL (doadmin can read everything).` };
   }
-  if (e?.code === "PGRST202" || e?.code === "42P01" || /does not exist|could not find/i.test(message)) {
+  if (e?.code === "42883" || e?.code === "42P01" || /does not exist/i.test(message)) {
     return {
       title: "Scraper tables or functions are missing",
-      detail: `${message}. Run sql/001_telegram_channel_details.sql in the Supabase SQL Editor.`,
+      detail: `${message}. The dashboard reads the "telegram" schema of telegram-channel-db; run setup-droplet.sh on the droplet again to install the functions.`,
     };
   }
-  if (/invalid api key|jwt|unauthorized/i.test(message)) {
-    return { title: "Supabase rejected the key", detail: `${message}. Check SUPABASE_SECRET_KEY (run the scraper's setup again).` };
+  if (e?.code === "28P01" || /password authentication failed/i.test(message)) {
+    return { title: "The database rejected the password", detail: `${message}. Check DATABASE_URL.` };
   }
-  if (/fetch failed|ENOTFOUND|ECONNREFUSED|timeout/i.test(message)) {
-    return { title: "Can't reach Supabase", detail: `${message}. Check the internet connection and SUPABASE_URL.` };
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|timeout|Can't reach/i.test(message)) {
+    return {
+      title: "Can't reach the database",
+      detail: `${message}. On your computer: check DATABASE_URL and that your address is allowed under Network Access in DigitalOcean. On Vercel: check DB_PROXY_URL and that the droplet service is running.`,
+    };
   }
   return { title: "Couldn't load data", detail: message };
 }

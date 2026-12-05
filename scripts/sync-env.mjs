@@ -1,7 +1,6 @@
-// Copies the Supabase settings from the scraper's ../.env into .env.local,
-// so the dashboard uses the same key without you pasting it again.
-// Only the two Supabase lines are replaced; every other line in .env.local
-// (e.g. DASHBOARD_PASSWORD) is kept exactly as you wrote it, quotes included.
+// Copies the database settings (DATABASE_URL, DB_SCHEMA) from the scraper's ../.env into .env.local,
+// so the dashboard uses the same database without you pasting it again — once the scraper's .env has them.
+// Only those lines are replaced; every other line in .env.local (e.g. DASHBOARD_PASSWORD) is kept as you wrote it.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,12 +29,11 @@ if (!existsSync(scraperEnv)) {
 }
 
 const source = parse(readFileSync(scraperEnv, "utf8"));
-const wanted = {
-  SUPABASE_URL: source.SUPABASE_URL,
-  SUPABASE_SECRET_KEY: source.SUPABASE_SECRET_KEY || source.SUPABASE_SERVICE_ROLE_KEY,
-};
-if (!wanted.SUPABASE_URL || !wanted.SUPABASE_SECRET_KEY) {
-  console.log("[env] ../.env has no Supabase URL/key yet - run the scraper's setup first.");
+const wanted = {};
+if (source.DATABASE_URL) wanted.DATABASE_URL = source.DATABASE_URL;
+if (source.DB_SCHEMA) wanted.DB_SCHEMA = source.DB_SCHEMA;
+if (!wanted.DATABASE_URL) {
+  console.log("[env] ../.env has no DATABASE_URL - using .env.local as it is.");
   process.exit(0);
 }
 
@@ -52,4 +50,4 @@ const out = lines.map((line) => {
 while (out.length && out[out.length - 1].trim() === "") out.pop();
 for (const [k, v] of Object.entries(wanted)) if (!done.has(k)) out.push(`${k}=${v}`);
 writeFileSync(localEnv, out.join("\n") + "\n", "utf8");
-console.log(`[env] Supabase settings copied from ../.env (key starts with ${wanted.SUPABASE_SECRET_KEY.slice(0, 10)})`);
+console.log("[env] Database settings copied from ../.env");

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { db } from "./supabase";
+import { schema, sql, t } from "./db";
 import type { Channel, ChannelRow, FeedPost, Post, ScrapeRun } from "./types";
 
 export const PAGE_SIZE = 50;
@@ -18,10 +18,10 @@ function int(value: string, fallback: number, min = 0): number {
   return Number.isFinite(n) && n >= min ? n : fallback;
 }
 
-/** Text that is safe inside a PostgREST or() filter: no commas, brackets, quotes, wildcards. */
-function searchPattern(q: string): string | null {
-  const clean = q.replace(/[,()"'\\*%:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return clean ? `"%${clean}%"` : null;
+/** "%text%" for ILIKE, with %, _ and \ in the search text matched literally. */
+function likePattern(q: string): string | null {
+  const clean = q.replace(/\s+/g, " ").trim().slice(0, 80);
+  return clean ? `%${clean.replace(/[\\%_]/g, (c) => "\\" + c)}%` : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -44,33 +44,24 @@ const ROW_COLUMNS =
 
 export async function getOverview(): Promise<Overview> {
   const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const details = t("telegram_channel_details");
   const [summary, last24, posts, lastRun, largest, recent] = await Promise.all([
-    db().rpc("tcd_status_summary"),
-    db().from("telegram_channel_details").select("id", { count: "exact", head: true }).gte("fetched_at", since),
-    db().from("telegram_channel_posts").select("post_id", { count: "estimated", head: true }),
-    db().from("telegram_scrape_runs").select("*").order("id", { ascending: false }).limit(1),
-    db()
-      .from("telegram_channel_details")
-      .select(ROW_COLUMNS)
-      .in("scrape_status", ["ok", "no_preview"])
-      .order("subscribers", { ascending: false, nullsFirst: false })
-      .limit(8),
-    db()
-      .from("telegram_channel_details")
-      .select(ROW_COLUMNS)
-      .not("fetched_at", "is", null)
-      .order("fetched_at", { ascending: false })
-      .limit(8),
+    sql<{ status: string; channels: number }>(`select * from ${t("tcd_status_summary")}()`),
+    sql<{ n: number }>(`select count(*) as n from ${details} where fetched_at >= $1`, [since]),
+    // a quick estimate, like before (exact counting of all posts is slow)
+    sql<{ n: number | null }>(
+      `select case when c.reltuples >= 0 then c.reltuples::bigint end as n from pg_class c where c.oid = to_regclass($1)`,
+      [`${schema()}.telegram_channel_posts`],
+    ),
+    sql<ScrapeRun>(`select * from ${t("telegram_scrape_runs")} order by id desc limit 1`),
+    sql<ChannelRow>(
+      `select ${ROW_COLUMNS} from ${details} where scrape_status in ('ok', 'no_preview') order by subscribers desc nulls last limit 8`,
+    ),
+    sql<ChannelRow>(`select ${ROW_COLUMNS} from ${details} where fetched_at is not null order by fetched_at desc limit 8`),
   ]);
 
-  for (const res of [summary, last24, posts, lastRun, largest, recent]) {
-    if (res.error) throw res.error;
-  }
-
   const counts: Record<string, number> = {};
-  for (const row of (summary.data ?? []) as { status: string; channels: number }[]) {
-    counts[row.status] = Number(row.channels);
-  }
+  for (const row of summary) counts[row.status] = Number(row.channels);
   const statuses = ["pending", "ok", "no_preview", "not_channel", "not_found", "failed", "not_queued_yet"];
   const total = statuses.reduce((sum, s) => sum + (counts[s] ?? 0), 0);
   const processed = ["ok", "no_preview", "not_channel", "not_found"].reduce((sum, s) => sum + (counts[s] ?? 0), 0);
@@ -79,11 +70,11 @@ export async function getOverview(): Promise<Overview> {
     counts,
     total,
     processed,
-    scrapedLast24h: last24.count ?? 0,
-    postsStored: posts.count ?? null,
-    lastRun: ((lastRun.data ?? [])[0] as ScrapeRun | undefined) ?? null,
-    largest: (largest.data ?? []) as ChannelRow[],
-    recent: (recent.data ?? []) as ChannelRow[],
+    scrapedLast24h: Number(last24[0]?.n ?? 0),
+    postsStored: posts[0]?.n ?? null,
+    lastRun: lastRun[0] ?? null,
+    largest,
+    recent,
   };
 }
 
@@ -134,83 +125,62 @@ export function parseChannelFilters(params: Params): ChannelFilters {
   };
 }
 
-// The query builder's generic types get very deep; a loose type keeps this readable.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Query = any;
-
-function applyChannelFilters(query: Query, f: ChannelFilters): Query {
-  if (f.status === "scraped") query = query.in("scrape_status", ["ok", "no_preview"]);
-  else if (f.status !== "all") query = query.eq("scrape_status", f.status);
-  if (f.minSubs > 0) query = query.gte("subscribers", f.minSubs);
-  if (f.maxSubs > 0) query = query.lte("subscribers", f.maxSubs);
-  if (f.activeDays > 0) {
-    query = query.gte("latest_post_at", new Date(Date.now() - f.activeDays * 86400_000).toISOString());
-  }
-  const pattern = searchPattern(f.q);
+/** WHERE and ORDER BY for the channel filters; values go in as $1, $2, … parameters. */
+function channelFilterSql(f: ChannelFilters): { where: string; order: string; params: unknown[] } {
+  const conds: string[] = [];
+  const params: unknown[] = [];
+  const add = (cond: string, value: unknown) => {
+    params.push(value);
+    conds.push(cond.replace("?", `$${params.length}`));
+  };
+  if (f.status === "scraped") conds.push("scrape_status in ('ok', 'no_preview')");
+  else if (f.status !== "all") add("scrape_status = ?", f.status);
+  if (f.minSubs > 0) add("subscribers >= ?", f.minSubs);
+  if (f.maxSubs > 0) add("subscribers <= ?", f.maxSubs);
+  if (f.activeDays > 0) add("latest_post_at >= ?", new Date(Date.now() - f.activeDays * 86400_000).toISOString());
+  const pattern = likePattern(f.q);
   if (pattern) {
-    query = query.or(`username.ilike.${pattern},channel_name.ilike.${pattern},description.ilike.${pattern}`);
+    params.push(pattern);
+    const n = `$${params.length}`;
+    conds.push(`(username ilike ${n} or channel_name ilike ${n} or description ilike ${n})`);
   }
-  switch (f.sort) {
-    case "subs_asc":
-      query = query.order("subscribers", { ascending: true, nullsFirst: false });
-      break;
-    case "latest_post":
-      query = query.order("latest_post_at", { ascending: false, nullsFirst: false });
-      break;
-    case "recent":
-      query = query.order("fetched_at", { ascending: false, nullsFirst: false });
-      break;
-    case "name":
-      query = query.order("channel_name", { ascending: true, nullsFirst: false });
-      break;
-    default:
-      query = query.order("subscribers", { ascending: false, nullsFirst: false });
-  }
-  return query.order("id", { ascending: true });
+  const order = {
+    subs_asc: "subscribers asc nulls last",
+    latest_post: "latest_post_at desc nulls last",
+    recent: "fetched_at desc nulls last",
+    name: "channel_name asc nulls last",
+    subs_desc: "subscribers desc nulls last",
+  }[f.sort] ?? "subscribers desc nulls last";
+  return { where: conds.length ? `where ${conds.join(" and ")}` : "", order: `order by ${order}, id asc`, params };
 }
 
 export async function listChannels(f: ChannelFilters): Promise<{ rows: ChannelRow[]; total: number }> {
+  const { where, order, params } = channelFilterSql(f);
   const from = (f.page - 1) * PAGE_SIZE;
-  const query = applyChannelFilters(
-    db().from("telegram_channel_details").select(ROW_COLUMNS, { count: "exact" }),
-    f,
-  ).range(from, from + PAGE_SIZE - 1);
-  const { data, count, error } = await query;
-  if (error) throw error;
-  return { rows: (data ?? []) as ChannelRow[], total: count ?? 0 };
+  const details = t("telegram_channel_details");
+  const [rows, count] = await Promise.all([
+    sql<ChannelRow>(`select ${ROW_COLUMNS} from ${details} ${where} ${order} limit ${PAGE_SIZE} offset ${from}`, params),
+    sql<{ n: number }>(`select count(*) as n from ${details} ${where}`, params),
+  ]);
+  return { rows, total: Number(count[0]?.n ?? 0) };
 }
 
 export const EXPORT_COLUMNS =
   "username, channel_name, telegram_url, subscribers, subscribers_rounded, photo_count, video_count, file_count, link_count, latest_post_at, channel_kind, has_preview, is_verified, scrape_status, fetched_at, description";
 
-/** Up to `limit` rows for CSV export, fetched 1,000 at a time (Supabase's per-request cap). */
+/** Up to `limit` rows for CSV export. */
 export async function exportChannels(f: ChannelFilters, limit = 10_000): Promise<Record<string, unknown>[]> {
-  const rows: Record<string, unknown>[] = [];
-  for (let from = 0; from < limit; from += 1000) {
-    const { data, error } = await applyChannelFilters(
-      db().from("telegram_channel_details").select(EXPORT_COLUMNS),
-      f,
-    ).range(from, Math.min(from + 999, limit - 1));
-    if (error) throw error;
-    rows.push(...((data ?? []) as Record<string, unknown>[]));
-    if (!data || data.length < 1000) break;
-  }
-  return rows;
+  const { where, order, params } = channelFilterSql(f);
+  const max = Math.max(1, Math.min(Math.trunc(limit), 20_000));
+  return sql(`select ${EXPORT_COLUMNS} from ${t("telegram_channel_details")} ${where} ${order} limit ${max}`, params);
 }
 
 export async function getChannel(id: number): Promise<{ channel: Channel | null; posts: Post[] }> {
   const [channel, posts] = await Promise.all([
-    db().from("telegram_channel_details").select("*").eq("id", id).maybeSingle(),
-    db()
-      .from("telegram_channel_posts")
-      .select("*")
-      .eq("channel_detail_id", id)
-      .order("post_id", { ascending: false })
-      .limit(20),
+    sql<Channel>(`select * from ${t("telegram_channel_details")} where id = $1`, [id]),
+    sql<Post>(`select * from ${t("telegram_channel_posts")} where channel_detail_id = $1 order by post_id desc limit 20`, [id]),
   ]);
-  if (channel.error) throw channel.error;
-  if (posts.error) throw posts.error;
-  return { channel: (channel.data as Channel | null) ?? null, posts: (posts.data ?? []) as Post[] };
+  return { channel: channel[0] ?? null, posts };
 }
 
 // ---------------------------------------------------------------------------
@@ -250,30 +220,45 @@ export function parsePostFilters(params: Params): PostFilters {
   };
 }
 
+const POST_COLUMNS =
+  "p.channel_detail_id, p.post_id, p.post_url, p.text, p.published_at, p.is_edited, p.views, p.views_text, p.views_rounded, p.photo_count, p.video_count, p.document_count, p.has_other_media, p.links, p.media_type, p.is_forwarded, p.forwarded_from";
+
 export async function listPosts(f: PostFilters): Promise<{ posts: FeedPost[]; total: number | null }> {
-  let query: Query = db()
-    .from("telegram_channel_posts")
-    .select(
-      "channel_detail_id, post_id, post_url, text, published_at, is_edited, views, views_text, views_rounded, photo_count, video_count, document_count, has_other_media, links, media_type, is_forwarded, forwarded_from, channel:telegram_channel_details(id, username, channel_name, avatar_url)",
-      { count: "estimated" },
-    );
-  if (f.media !== "any") query = query.eq("media_type", f.media);
-  if (f.minViews > 0) query = query.gte("views", f.minViews);
-  if (f.withLinks) query = query.neq("links", "{}");
-  const clean = f.q.replace(/[%*\\]/g, " ").trim();
-  if (clean) query = query.ilike("text", `%${clean}%`);
-  query =
-    f.sort === "views"
-      ? query.order("views", { ascending: false, nullsFirst: false })
-      : query.order("published_at", { ascending: false, nullsFirst: false });
+  const conds: string[] = [];
+  const params: unknown[] = [];
+  const add = (cond: string, value: unknown) => {
+    params.push(value);
+    conds.push(cond.replace("?", `$${params.length}`));
+  };
+  if (f.media !== "any") add("p.media_type = ?", f.media);
+  if (f.minViews > 0) add("p.views >= ?", f.minViews);
+  if (f.withLinks) conds.push("p.links::text not in ('{}', '[]')");
+  const pattern = likePattern(f.q);
+  if (pattern) add("p.text ilike ?", pattern);
+  const where = conds.length ? `where ${conds.join(" and ")}` : "";
+  const order = f.sort === "views" ? "p.views desc nulls last" : "p.published_at desc nulls last";
   const from = (f.page - 1) * FEED_PAGE_SIZE;
-  const { data, count, error } = await query.range(from, from + FEED_PAGE_SIZE - 1);
-  if (error) throw error;
-  return { posts: (data ?? []) as FeedPost[], total: count ?? null };
+  const posts = t("telegram_channel_posts");
+  const [rows, count] = await Promise.all([
+    sql<FeedPost>(
+      `select ${POST_COLUMNS},
+              case when d.id is null then null
+                   else json_build_object('id', d.id, 'username', d.username, 'channel_name', d.channel_name, 'avatar_url', d.avatar_url)
+              end as channel
+       from ${posts} p
+       left join ${t("telegram_channel_details")} d on d.id = p.channel_detail_id
+       ${where}
+       order by ${order}, p.channel_detail_id, p.post_id
+       limit ${FEED_PAGE_SIZE} offset ${from}`,
+      params,
+    ),
+    sql<{ n: number }>(`select count(*) as n from ${posts} p ${where}`, params),
+  ]);
+  return { posts: rows, total: count[0]?.n ?? null };
 }
 
 // ---------------------------------------------------------------------------
-// Charts (need sql/003_dashboard_charts.sql; null when it hasn't been run yet)
+// Charts (need the tcd_* chart functions; null when they aren't installed yet)
 // ---------------------------------------------------------------------------
 
 export interface ChartData {
@@ -282,37 +267,36 @@ export interface ChartData {
   media: { photos: number; videos: number; files: number; links: number; channels: number } | null;
 }
 
-function isMissingFunction(error: { code?: string; message?: string } | null): boolean {
-  return !!error && (error.code === "PGRST202" || error.code === "42883" || /could not find the function/i.test(error.message ?? ""));
+function isMissingFunction(error: unknown): boolean {
+  const e = error as { code?: string; message?: string } | null;
+  return !!e && (e.code === "42883" || e.code === "PGRST202" || /function .* does not exist|could not find the function/i.test(e.message ?? ""));
+}
+
+/** Rows from a chart function, or null when that function isn't installed yet. */
+async function chartRows<T>(text: string, params: unknown[] = []): Promise<T[] | null> {
+  try {
+    return await sql<T>(text, params);
+  } catch (error) {
+    if (isMissingFunction(error)) return null;
+    throw error;
+  }
 }
 
 export async function getCharts(): Promise<ChartData> {
   const [daily, tiers, media] = await Promise.all([
-    db().rpc("tcd_daily_checked", { p_days: 14 }),
-    db().rpc("tcd_size_tiers"),
-    db().rpc("tcd_media_totals"),
+    chartRows<{ day: string; scraped: unknown; no_preview: unknown; other: unknown }>(`select * from ${t("tcd_daily_checked")}($1)`, [14]),
+    chartRows<{ tier: string; sort_order: number; channels: unknown }>(`select * from ${t("tcd_size_tiers")}()`),
+    chartRows<Record<string, unknown>>(`select * from ${t("tcd_media_totals")}()`),
   ]);
-  for (const res of [daily, tiers, media]) {
-    if (res.error && !isMissingFunction(res.error)) throw res.error;
-  }
   const num = (v: unknown) => Number(v ?? 0);
   return {
-    daily: daily.error
-      ? null
-      : (daily.data as { day: string; scraped: unknown; no_preview: unknown; other: unknown }[]).map((r) => ({
-          day: r.day,
-          scraped: num(r.scraped),
-          no_preview: num(r.no_preview),
-          other: num(r.other),
-        })),
-    tiers: tiers.error
-      ? null
-      : (tiers.data as { tier: string; sort_order: number; channels: unknown }[]).map((r) => ({ ...r, channels: num(r.channels) })),
-    media: media.error
-      ? null
-      : (() => {
-          const r = ((media.data as Record<string, unknown>[]) ?? [])[0] ?? {};
+    daily: daily ? daily.map((r) => ({ day: String(r.day), scraped: num(r.scraped), no_preview: num(r.no_preview), other: num(r.other) })) : null,
+    tiers: tiers ? tiers.map((r) => ({ ...r, channels: num(r.channels) })) : null,
+    media: media
+      ? (() => {
+          const r = media[0] ?? {};
           return { photos: num(r.photos), videos: num(r.videos), files: num(r.files), links: num(r.links), channels: num(r.channels) };
-        })(),
+        })()
+      : null,
   };
 }

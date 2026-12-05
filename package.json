@@ -12,8 +12,8 @@
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans": "^5.2.5",
-    "@supabase/supabase-js": "^2.120.0",
     "next": "15.5.29",
+    "pg": "^8.23.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "server-only": "^0.0.1"
@@ -21,6 +21,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^22.10.0",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "tailwindcss": "^4.3.5",
